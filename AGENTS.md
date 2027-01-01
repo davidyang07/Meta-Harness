@@ -1,25 +1,23 @@
 # Repository Guidelines
 
-## Project Structure & Module Organization
-This repository is a `uv` workspace with two Python packages: `sdk/` and `backend/`. The installable SDK lives in `sdk/meta_harness/`; backend orchestration code lives in `backend/app/meta_harness/`. Keep those namespaces distinct: `meta_harness` is the public library, while `app.meta_harness` is backend-internal. CLI entrypoints live in `backend/app/cli.py`. Tests live under `backend/tests/`. Frozen evaluation tasks live in `eval/tasks/<task-id>/` with a `task.json` and `workspace/`. `agents/` contains the committed baseline harness; generated candidates and `runs/` outputs are artifacts and should not be checked in.
+## Where code is easy to confuse
+- `meta_harness` (in `sdk/`) is the public library. `app.meta_harness` (in `backend/`) is backend-internal. Keep the two namespaces distinct.
+- `agents/` holds the committed baseline harness. Generated candidates there, and everything in `runs/`, `benchmark-results/`, tool caches and Playwright `test-results/`, are build artifacts and stay untracked.
+- Published benchmark evidence is the exception: `benchmarks/results/<experiment-id>/` is committed deliberately.
 
-## Build, Test, and Development Commands
+## Commands
 Use `uv` for all Python workflows.
 
-- `uv sync`: install the workspace packages and dependencies.
-- `docker compose -f infra/docker-compose.yml up -d postgres`: start the local Postgres instance used by persistence features.
-- `uv run python -m eval.score --task task-001-fix-typo`: run the baseline eval scorer on one task.
-- `cd backend && uv run pytest tests -q`: run the backend test suite.
-- `uv run meta-harness benchmark --candidate baseline --trials 5`: benchmark a candidate across the eval set.
-- `uv run meta-harness loop --proposer mock --mock-bench --budget 2 --fresh`: exercise the outer loop without live LLM calls.
-- `uv run meta-harness serve --port 8000`: serve the API. Use this rather than a bare `uvicorn app.main:app` — uvicorn picks Windows' ProactorEventLoop, which psycopg cannot use, and the backend would come up with checkpointing silently degraded to in-memory.
-- `make verify` (or `bash scripts/verify.sh`): everything provable without credentials — the suite, real Postgres, replay, branches, benchmark integrity, W&B offline, evidence freshness, the Docker image, hygiene, the dashboard build. `ONLY=<stage>` runs one stage.
-- `bash scripts/demo_acceptance.sh`: LEVEL 1 acceptance, no API key required.
-- `bash scripts/live_smoke.sh`: LEVEL 2 acceptance, needs credentials; prints SKIPPED without them.
-- `uv run meta-harness experiment --candidate <name>`: the canonical 200-trial pass-rate experiment (real cost).
-- `uv run meta-harness canonical-experiment --dry-run`: print the measurement plan and a cost estimate; spends nothing. Drop `--dry-run` to evolve, select, measure, verify replay and derive the evidence document (real cost).
-- `uv run meta-harness verify-replay <recordings-dir>`: re-execute recorded trials against their tapes and fail loudly on any divergence. No model calls.
-- `uv run meta-harness report capability-evidence`: derive every capability claim from the committed artifacts. Generated output; not a committed source file.
+- One test file: `cd backend && uv run pytest tests/test_<feature>.py -q`
+- Backend suite: `make test`
+- Everything provable without credentials: `make verify` (`bash scripts/verify.sh`). `ONLY=<stage>` runs one stage; `make verify-fast` skips the Docker and dashboard builds.
+- Local Postgres: `make postgres`
+- Outer loop without live model calls (needs Postgres running): `uv run meta-harness loop --proposer mock --mock-bench --budget 2 --fresh`
+- Re-check recordings, no model calls: `uv run meta-harness verify-replay <recordings-dir>`
+- Serve the API with `uv run meta-harness serve --port 8000`, not bare `uvicorn app.main:app`. On Windows, uvicorn picks an event loop psycopg can't use, and checkpointing silently degrades to in-memory.
+- Acceptance: `bash scripts/demo_acceptance.sh` needs no API key. `bash scripts/live_smoke.sh` needs credentials and prints SKIPPED without them.
+
+These cost real money, so run them only when asked: `uv run meta-harness experiment --candidate <name>` (200 trials) and `uv run meta-harness canonical-experiment`. Adding `--dry-run` to the second prints the plan and cost estimate for free.
 
 ## Invariants That Must Not Regress
 
@@ -99,48 +97,17 @@ recorded run against its tape and reproduces it exactly with zero model
 calls; `meta-harness resume` and forking issue *fresh* model calls and
 are not reproducible. Do not describe the second as a replay.
 
-## Coding Style & Naming Conventions
-Follow existing Python style: 4-space indentation, type hints, `Path`-based filesystem code, and concise module docstrings. Use `snake_case` for modules, functions, and package directories; use `PascalCase` for classes such as `BaselineHarness`. Keep CLI and backend imports explicit. No formatter or linter config is checked in today, so match the surrounding file style closely and avoid introducing new tooling conventions inside a single change.
+## Style and tests
+- No Python formatter or linter is configured. Match the surrounding file, and don't introduce one inside another change.
+- Prefer deterministic unit tests. Keep live end-to-end tests for flows that need `ANTHROPIC_API_KEY`.
+- A change to eval, sandbox or outer-loop behavior needs pytest coverage.
 
-## Testing Guidelines
-Write tests in `backend/tests/` using `test_<feature>.py` and `test_<behavior>()` naming. Prefer deterministic unit tests first; reserve live end-to-end tests for flows that require `ANTHROPIC_API_KEY`. When changing eval, sandbox, or outer-loop behavior, add or update pytest coverage and run the narrowest relevant command before the full suite.
+## Commits and pull requests
+- Commit subjects follow `<type>(<scope>): <description>`, for example `fix(branches): fix cancel on recovered branches`.
+- PRs state the affected area and the exact verification commands you ran.
 
-## Commit & Pull Request Guidelines
-Recent history follows step-oriented subjects like `step 6: real proposer ...`; use that format for milestone work and `fixup:` only for small follow-ups. PRs should state the affected area, reference the relevant build step or interface contract when applicable, and list the exact verification commands you ran. Include artifact paths or screenshots only when the change produces user-visible output.
-
-## Commit Authorship Policy (mandatory)
-
-Every commit in this repository is authored **and** committed by the repository
-owner's configured Git identity. Automated assistants operating in this repo
-must use the existing local identity and must never rewrite it:
-
-```bash
-git config user.name     # David
-git config user.email    # the owner's configured address
-```
-
-Commits must **not** contain AI attribution of any kind. Specifically, none of
-the following may appear in a commit message, trailer, author field, or
-committer field:
-
-- `Co-Authored-By: Claude ...` / `Co-Authored-By: Anthropic ...` / any other
-  `Co-Authored-By:` trailer naming a model or vendor
-- `Generated-by:`, `Made-with:`, `AI-generated-by:` trailers
-- "Claude", "Anthropic", "Codex", or similar as an author, co-author,
-  committer, or contributor
-
-Verify after every commit:
-
-```bash
-git log -1 --format='Author: %an <%ae>%nCommitter: %cn <%ce>%n%B'
-```
-
-Historical commits are never rewritten to satisfy this policy — it applies to
-new commits only.
-
-## Artifact Hygiene
-
-`runs/`, `benchmark-results/`, proposer-generated `agents/*.py`, tool caches,
-and Playwright `test-results/` are build artifacts. They must stay untracked.
-Published benchmark evidence is the one exception and lives under
-`benchmarks/results/<experiment-id>/`, which is committed deliberately.
+### Authorship (mandatory)
+- Every commit is authored and committed by the repository owner's configured Git identity. Use the existing local `user.name` and `user.email`, and never rewrite them.
+- Commits carry no AI attribution: no `Co-Authored-By:` naming a model or vendor, no `Generated-by:`, `Made-with:` or `AI-generated-by:` trailers, and no "Claude", "Anthropic", "Codex" or similar as author, co-author, committer or contributor.
+- After each commit, check it with `git log -1 --format='Author: %an <%ae>%nCommitter: %cn <%ce>%n%B'`.
+- This applies to new commits only. Never rewrite historical commits to satisfy it.
